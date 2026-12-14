@@ -1,0 +1,38 @@
+{
+  "manifestVersion": 2,
+  "id": "agent-preview",
+  "name": "Agent Preview",
+  "version": "0.1.0",
+  "description": "Full-pane HTML previews for agents: context, info, forms and responses, written as *.agent.html files.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "agent-preview",
+        "title": "Agent Preview",
+        "extensions": [".agent.html"],
+        "entry": "src/editor.ts",
+        "frame": "isolated"
+      }
+    ],
+    "panels": [
+      {
+        "id": "agent-previews",
+        "title": "Agent Previews",
+        "icon": "file-text",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" }
+  ]
+}

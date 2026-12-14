@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+  <title>Approve staging deploy</title>
+</head>
+<body>
+  <h1>Approve staging deploy</h1>
+  <p>I'm ready to deploy <code>feat/agent-preview</code> to staging. Three files changed.</p>
+  <table>
+    <tr><th>File</th><th>Change</th></tr>
+    <tr><td><code>src/editor.ts</code></td><td>New full-pane renderer</td></tr>
+    <tr><td><code>src/worker.ts</code></td><td>Lists previews</td></tr>
+    <tr><td><code>orca-plugin.json</code></td><td>Manifest</td></tr>
+  </table>
+
+  <form>
+    <fieldset>
+      <legend>Options</legend>
+      <label for="env">Environment</label>
+      <select id="env" name="env">
+        <option>staging</option>
+        <option>preview</option>
+      </select>
+      <label><input type="checkbox" name="checks" value="migrate" checked> Run migrations</label>
+      <label><input type="checkbox" name="checks" value="smoke"> Run smoke tests</label>
+      <label for="notes">Notes</label>
+      <textarea id="notes" name="notes" placeholder="Anything I should know?"></textarea>
+    </fieldset>
+    <button type="submit" name="approve">Approve</button>
+    <button type="submit" name="reject">Reject</button>
+  </form>
+  <p id="js-check" style="color:var(--orca-muted-foreground)">Scripts: off</p>
+  <script>document.getElementById('js-check').textContent = 'Scripts: on'</script>
+</body>
+</html>
