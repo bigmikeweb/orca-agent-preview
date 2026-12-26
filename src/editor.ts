@@ -1,8 +1,8 @@
 // The full-pane custom editor for *.agent.html. It renders the file in a sandboxed iframe (agent
 // scripts run, no same-origin access) and writes form submits back into the file as the
-// #orca-response block, which the agent reads.
+// #orca-response block, which the agent reads. Replaced answers move to #orca-response-history.
 import { BASE_CSS, bridge, THEME_VARS } from './bridge'
-import { parseResponse, upsertResponse, type FieldValue, type PreviewResponse } from './response'
+import { mergeResponse, parseResponse, upsertResponse, type FieldValue, type PreviewResponse } from './response'
 
 type FromFrame =
   | { type: 'orca-preview:ready' }
@@ -10,12 +10,6 @@ type FromFrame =
 
 const api = orca.document
 if (!api) throw new Error('this file runs as a custom editor')
-
-/** An outside write (the agent) wins; a response we were still sending is re-applied on top. */
-const merge = (base: string, outside: string, mine: string): string => {
-  const r = mine === base ? null : parseResponse(mine)
-  return r ? upsertResponse(outside, r) : outside
-}
 
 document.body.innerHTML = `
 <style>
@@ -34,7 +28,7 @@ const barText = bar.querySelector('span')!
 const editButton = bar.querySelector('button')!
 const frame = document.querySelector('iframe')!
 
-const session = await api.session<string>({ merge })
+const session = await api.session<string>({ merge: mergeResponse })
 let response: PreviewResponse | null = parseResponse(session.value)
 let locked = response !== null
 
