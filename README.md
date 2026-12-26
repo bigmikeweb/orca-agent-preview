@@ -8,7 +8,8 @@ An Orca plugin that gives agents a full-pane HTML surface for context, info, for
   `<script type="application/json" id="orca-response">` block. The form then locks, with an Edit
   button to resubmit. A resubmit moves the replaced answer to the end of a
   `<script type="application/json" id="orca-response-history">` array, oldest first, and
-  `orca-response` holds only the newest answer. An agent that rewrites the file drops the history
+  `orca-response` holds only the newest answer. The bar above the page lists the earlier answers,
+  newest first and read-only, under `History (N)`. An agent that rewrites the file drops the history
   unless it copies that block over.
 - **Sidebar panel** (`src/panel.tsx` + `src/worker.ts`): "Agent Previews" lists the focused
   workspace's previews, newest first, with pending/answered status. Click one to open it.
@@ -35,7 +36,7 @@ ln -s "$PWD/skills/agent-preview" ~/.claude/skills/agent-preview
 
 ```sh
 npx -y -p typescript tsc -p .     # type-check (no build step; Orca transpiles on load)
-orca plugin test .                # response, wait script, worker and panel tests
+orca plugin test .                # response, history, wait script, worker and panel tests
 orca plugin check .               # validate + render the panel
 orca plugin dev watch . --check   # load into Orca (needs --approve: trusted worker)
 ```
