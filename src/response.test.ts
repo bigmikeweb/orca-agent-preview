@@ -287,3 +287,57 @@ test('C3: an answer whose date does not parse stays after the one before it', ()
   assert.equal(mergeResponse(base, merged, mine), merged)
   assert.deepEqual(parseHistory(mergeResponse(base, submitAll(rewritten, undated, first), mine)), [undated, first, third])
 })
+
+const historyTag = openTag('orca-response-history')
+const idCount = (html: string, id: string) => html.match(new RegExp(`<script[^>]* id="${id}"`, 'g'))?.length ?? 0
+
+test('C4: damaged history with raw markup, closed or not, leaves one history block and one answer', () => {
+  const junk = ['[{bad <script>', '[{bad <SCRIPT>\n<script>', '[{bad <!-- ', '[{bad <!-- <script>', '[{bad <textarea>', '[{bad <style>', '[{bad <p title="', "[{bad <p title='", '[{"a":"open']
+  for (const body of junk) {
+    for (const close of ['', '</script>', '</script>\n<!-- note --><style>p{}</style>']) {
+      const damage = `${historyTag}${body}${close}`
+      // Right before the answer, with the page's own comment and text elements after it.
+      const html = submitAll(page, first).replace(openTag('orca-response'), () => `${damage}\n${openTag('orca-response')}`)
+        .replace('</body>', '<!-- end --><style>b{}</style><textarea title="t">x</textarea></body>')
+      const label = JSON.stringify(damage)
+      for (const [out, newest, history] of [
+        [upsertResponse(html, second), second, [first]],
+        [submitAll(html, second, third), third, [first, second]],
+        [mergeResponse(html, `${damage}\n${rewritten}`, upsertResponse(html, second)), second, [first]]
+      ] as const) {
+        assert.deepEqual(parseResponse(out), newest, label)
+        assert.deepEqual(parseHistory(out), history, label)
+        assert.equal(idCount(out, 'orca-response'), 1, label)
+        assert.equal(idCount(out, 'orca-response-history'), 1, label)
+      }
+      assert.ok(!upsertResponse(html, second).includes('{bad'), label)
+    }
+  }
+})
+
+test('C4: page text that a damaged block runs over is kept, in a script without an id', () => {
+  const html = submitAll(page, first).replace('<p>', () => `${historyTag}[{bad <script><p>`)
+  const out = upsertResponse(html, second)
+  assertFile(out, '<p>old page</p>', second, [first])
+  const own = page.replace('<p>', () => `${historyTag}[{bad<p>`).replace('</body>', '<script>init()</script></body>')
+  assertFile(submitAll(own, first, second), '<p>old page</p><script>init()</script>', second, [first])
+})
+
+test('C4: a sample answer after a damaged history is not taken for the answer', () => {
+  const sample = `${openTag('orca-response')}{"action":"no","values":{},"submittedAt":""}</script>`
+  for (const decoy of [`<!-- ${sample} -->`, `<textarea>${sample}</textarea>`, `<p title='${sample}'>x</p>`]) {
+    const html = submitAll(page, first).replace('<p>', () => `${historyTag}[{bad\n${decoy}<p>`)
+    const out = upsertResponse(html, second)
+    assert.ok(out.includes(decoy), decoy)
+    assert.deepEqual(parseResponse(out), second, decoy)
+    assert.deepEqual(parseHistory(out), [first], decoy)
+  }
+})
+
+test('C2, C4: blocks with valid JSON but no end tag, and repeated blocks, lose no answer', () => {
+  const [a, h] = [rawBlock('orca-response', raw(2)), rawBlock('orca-response-history', [raw(1)])]
+  const unclosed = (block: string) => block.replace(/<\/script>$/, '\n')
+  for (const blocks of [`${unclosed(h)}${a}`, `${unclosed(a)}${h}`, `${h}${historyTag}[{bad</script>${a}`, `${historyTag}[{bad</script>${h}${a}`, `${h}${a}${h}${a}`]) {
+    assertFile(upsertResponse(page.replace('<p>', () => `${blocks}<p>`), third), 'old page', third, [raw(1), raw(2)])
+  }
+})
