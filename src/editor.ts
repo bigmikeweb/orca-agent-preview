@@ -68,12 +68,17 @@ const statusText = (): string => {
     : 'Editing your response. Submit again to send a new answer; the current one moves to History.'
 }
 
-const sync = () => {
+/** Needs only the file, so it never waits for the page in the iframe to load. */
+const refreshBar = () => {
   const history = historyHtml(parseHistory(session.value))
   bar.classList.toggle('on', response !== null || history !== '')
   barText.textContent = statusText()
   showHistory(history)
   editButton.hidden = !locked || session.readOnly
+}
+
+const sync = () => {
+  refreshBar()
   send({ type: 'orca-preview:state', values: response?.values, locked: locked || session.readOnly })
 }
 
@@ -106,8 +111,10 @@ editButton.addEventListener('click', () => {
 session.onReplace((html) => {
   response = parseResponse(html)
   locked = response !== null
+  refreshBar()
   render(html)
 })
 orca.on('theme', sendTheme)
 
+refreshBar()
 render(session.value)

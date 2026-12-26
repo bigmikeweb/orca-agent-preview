@@ -169,3 +169,50 @@ test('C5: the bar shows the history without a current answer, and refreshes it o
     }
   }
 })
+
+test('C5: the bar is right on load and after an outside change, before the page in the iframe is ready', async () => {
+  const older = upsertResponse(upsertResponse('<p>old page</p>', first), second)
+  const newer = upsertResponse(upsertResponse(upsertResponse('<p>new page</p>', second), third), answer(4))
+
+  const { globals, bar, status, history, button } = fakeDom()
+  const messages: object[] = []
+  const frame = globals.document.querySelector()
+  Object.assign(frame.contentWindow, { postMessage: (message: object) => void messages.push(message) })
+  const before = Object.fromEntries(Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const host = mockEditorHost({ text: older })
+  const replace = async (text: string) => {
+    host.replace(text)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  try {
+    for (const [k, value] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true })
+    // The query makes this a second copy of the editor; the plain path is already loaded by the test above.
+    // @ts-expect-error TypeScript does not resolve a path with a query.
+    await import('./editor?before-ready')
+    assert.ok(frame.srcdoc.includes('old page'))
+    assert.ok(bar.classList.contains('on'), 'the bar shows on load')
+    assert.ok(status.textContent.includes('answer-2'))
+    assert.ok(history.innerHTML.includes('History (1)'))
+    assert.ok(history.innerHTML.includes('<b>answer-1</b>'))
+    assert.equal(button.hidden, false)
+
+    await replace(newer)
+    assert.ok(frame.srcdoc.includes('new page'))
+    assert.ok(status.textContent.includes('answer-4'), 'the status follows the new file')
+    assert.ok(history.innerHTML.includes('History (2)'), 'the history follows the new file')
+    assert.ok(!history.innerHTML.includes('<b>answer-1</b>'))
+
+    await replace('<p>rewritten</p>')
+    assert.ok(!bar.classList.contains('on'), 'without answers the bar hides')
+    assert.equal(history.innerHTML, '')
+    assert.equal(button.hidden, true)
+
+    assert.deepEqual(messages, [], 'no page gets a message before it is ready')
+  } finally {
+    host.dispose()
+    for (const [k, old] of Object.entries(before)) {
+      if (old) Object.defineProperty(globalThis, k, old)
+      else Reflect.deleteProperty(globalThis, k)
+    }
+  }
+})
