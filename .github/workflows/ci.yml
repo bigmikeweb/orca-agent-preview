@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Type check, plugin tests, plugin check
+    # Apple Silicon: the pinned Orca build is arm64.
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      ORCA_VERSION: 1.4.323
+      ORCA_SHA256: b4c7dc9e322607797c68f585946c0469100061d75eec5b110e589fe1728ccbc4
+      TYPESCRIPT_VERSION: 7.1.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Orca
+        run: |
+          curl --fail --location --silent --show-error --retry 3 \
+            --output "$RUNNER_TEMP/orca.zip" \
+            "https://github.com/stablyai/orca/releases/download/v${ORCA_VERSION}/Orca-${ORCA_VERSION}-arm64-mac.zip"
+
+      - name: Verify the Orca checksum
+        run: echo "${ORCA_SHA256}  ${RUNNER_TEMP}/orca.zip" | shasum -a 256 --check --strict -
+
+      - name: Unpack Orca
+        run: |
+          ditto -x -k "$RUNNER_TEMP/orca.zip" "$RUNNER_TEMP/orca"
+          echo "$RUNNER_TEMP/orca/Orca.app/Contents/Resources/bin" >> "$GITHUB_PATH"
+
+      # .orca/types is gitignored, and tsconfig.json extends it.
+      - name: Generate plugin types
+        run: orca plugin types .
+
+      - name: Type check
+        run: npx -y -p "typescript@${TYPESCRIPT_VERSION}" tsc -p .
+
+      - name: Plugin tests
+        run: orca plugin test .
+
+      - name: Plugin check
+        run: orca plugin check .
