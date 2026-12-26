@@ -15,13 +15,10 @@ export type PreviewResponse = {
 
 type BlockId = 'orca-response' | 'orca-response-history'
 
-/** Opening tags with a real `id` attribute: not `data-id`, nor text inside another attribute. */
-const openTag = (id: BlockId): RegExp =>
-  new RegExp(`<script(?=\\s)(?:"[^"]*"|'[^']*'|[^>"'])*?(?<=[\\s"'])id\\s*=\\s*["']${id}["'](?:"[^"]*"|'[^']*'|[^>"'])*>`, 'gi')
+const isBlockId = (id: string | undefined): id is BlockId =>
+  id === 'orca-response' || id === 'orca-response-history'
 
-/** `value` is the block's JSON, undefined when damaged. */
-type Block = { start: number; end: number; value: unknown }
-
+/** Undefined when the text is not JSON. */
 const parseJson = (text: string): unknown => {
   try {
     return JSON.parse(text)
@@ -30,23 +27,84 @@ const parseJson = (text: string): unknown => {
   }
 }
 
+/** Runs a sticky or global pattern from `at`. */
+const matchFrom = (pattern: RegExp, text: string, at: number): RegExpExecArray | null => {
+  pattern.lastIndex = at
+  return pattern.exec(text)
+}
+
+const MARKUP = /<!--|<\/?[a-z][^\s/>]*/gi
+const ATTRIBUTE = /[\s/]*([^\s/>][^\s/>=]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/y
+const TAG_END = /[\s/]*>/y
+/** Elements whose content is text up to their end tag, so markup in it means nothing. */
+const RAW_TEXT = /^<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)$/i
+
+/** Reads a tag's attributes from `at`, just after its name. Null when the tag never ends. */
+const readTag = (html: string, at: number): { id: string | undefined; end: number } | null => {
+  let id: string | undefined
+  for (let pos = at; ; ) {
+    const end = matchFrom(TAG_END, html, pos)
+    if (end) return { id, end: pos + end[0].length }
+    const attribute = matchFrom(ATTRIBUTE, html, pos)
+    if (!attribute) return null
+    const [text, name, double, single, bare] = attribute
+    if (name?.toLowerCase() === 'id') id ??= (double ?? single ?? bare)?.toLowerCase()
+    pos += text.length
+  }
+}
+
+type Part =
+  /** One of our blocks; `value` is its JSON, undefined when damaged. */
+  | { kind: 'block'; id: BlockId; start: number; end: number; value: unknown }
+  /** One of our blocks without its end tag. Replacing it would delete the page text it runs over. */
+  | { kind: 'unclosed'; id: BlockId; start: number }
+  | { kind: 'body-end'; start: number }
+
 /**
- * The first block with this id, or null. Invalid JSON that runs into another <script> is a block
- * missing its end tag: it is skipped, since replacing it would delete the page text it runs over.
+ * Our blocks and each </body>, in order, reading the page as a browser does: text in comments,
+ * attributes and other scripts is never taken for a tag.
  */
-const findBlock = (html: string, id: BlockId): Block | null => {
-  for (const open of html.matchAll(openTag(id))) {
-    const bodyStart = open.index + open[0].length
-    const close = /<\/script>/i.exec(html.slice(bodyStart))
-    if (!close) return null
-    const body = html.slice(bodyStart, bodyStart + close.index)
-    const value = parseJson(body)
-    if (value !== undefined || !/<script\b/i.test(body)) {
-      return { start: open.index, end: bodyStart + close.index + close[0].length, value }
+function* walk(html: string): Generator<Part> {
+  for (let at = 0; ; ) {
+    const markup = matchFrom(MARKUP, html, at)
+    if (!markup) return
+    const start = markup.index
+    const name = markup[0].toLowerCase()
+    at = start + name.length
+    if (name === '<!--') {
+      const close = html.indexOf('-->', start + 2)
+      if (close !== -1) at = close + 3
+      continue
     }
+    const tag = readTag(html, at)
+    if (!tag) continue
+    at = tag.end
+    if (name === '</body') yield { kind: 'body-end', start }
+    const element = RAW_TEXT.exec(name)?.[1]
+    if (!element) continue
+    const close = matchFrom(new RegExp(`</${element}(?=[\\s/>])[^>]*>`, 'gi'), html, at)
+    if (element === 'script' && isBlockId(tag.id)) {
+      const body = html.slice(at, close?.index)
+      const value = parseJson(body)
+      if (!close || (value === undefined && /<script\b/i.test(body))) {
+        yield { kind: 'unclosed', id: tag.id, start }
+        continue
+      }
+      yield { kind: 'block', id: tag.id, start, end: close.index + close[0].length, value }
+    }
+    if (close) at = close.index + close[0].length
+    else if (element === 'script') return
+  }
+}
+
+const findPart = <K extends Part['kind']>(html: string, kind: K, id?: BlockId): Extract<Part, { kind: K }> | null => {
+  for (const part of walk(html)) {
+    if (part.kind === kind && (part.kind === 'body-end' || part.id === id)) return part as Extract<Part, { kind: K }>
   }
   return null
 }
+
+const findBlock = (html: string, id: BlockId) => findPart(html, 'block', id)
 
 const isFieldValue = (v: unknown): v is FieldValue =>
   typeof v === 'string' || (Array.isArray(v) && v.every((x) => typeof x === 'string'))
@@ -76,23 +134,33 @@ const scriptSafeJson = (value: unknown): string =>
 const answerKey = ({ action, submittedAt, values }: PreviewResponse): string =>
   JSON.stringify([action, submittedAt, Object.keys(values).sort().map((k) => [k, values[k]])])
 
+const toBlock = (id: BlockId, value: unknown): string =>
+  `<script type="application/json" id="${id}">\n${scriptSafeJson(value)}\n</script>`
+
+const removeBlock = (html: string, id: BlockId): string => {
+  const old = findBlock(html, id)
+  return old ? `${html.slice(0, old.start)}${html.slice(old.end)}` : html
+}
+
 /**
  * Replaces a block, or adds it before </body> (or at the end). One whose end tag is missing stays,
  * and the new block goes before it, so that readers find the new one first.
  */
 const upsertBlock = (html: string, id: BlockId, value: unknown): string => {
-  const block = `<script type="application/json" id="${id}">\n${scriptSafeJson(value)}\n</script>`
+  const block = toBlock(id, value)
   const old = findBlock(html, id)
   if (old) return `${html.slice(0, old.start)}${block}${html.slice(old.end)}`
-  const unclosed = html.search(openTag(id))
-  if (unclosed !== -1) return `${html.slice(0, unclosed)}${block}\n${html.slice(unclosed)}`
-  const close = html.search(/<\/body\s*>/i)
-  return close === -1
+  const at = (findPart(html, 'unclosed', id) ?? findPart(html, 'body-end'))?.start
+  return at === undefined
     ? `${html.replace(/\s*$/, '')}\n${block}\n`
-    : `${html.slice(0, close)}${block}\n${html.slice(close)}`
+    : `${html.slice(0, at)}${block}\n${html.slice(at)}`
 }
 
-/** Writes both blocks: `earlier` without repeats or `response` itself, and `response` as the newest. */
+/**
+ * Writes both blocks: `earlier` without repeats or `response` itself, and `response` as the newest.
+ * Where broken markup would hide a block (say, a comment or script without its end), both go to
+ * the top of the file, so a submit is always readable.
+ */
 const writeAnswers = (
   html: string,
   earlier: readonly (PreviewResponse | null)[],
@@ -105,12 +173,35 @@ const writeAnswers = (
     history.length > 0 || findBlock(html, 'orca-response-history')
       ? upsertBlock(html, 'orca-response-history', history)
       : html
-  return upsertBlock(withHistory, 'orca-response', response)
+  const written = upsertBlock(withHistory, 'orca-response', response)
+  const found = [...parseHistory(written), parseResponse(written)].map((r) => r && answerKey(r))
+  const readable = JSON.stringify(found) === JSON.stringify([...history, response].map(answerKey))
+  return readable
+    ? written
+    : [
+        toBlock('orca-response', response),
+        toBlock('orca-response-history', history),
+        removeBlock(removeBlock(html, 'orca-response-history'), 'orca-response')
+      ].join('\n')
 }
 
 /** Makes `response` the file's answer and moves the one it replaces to the end of the history. */
 export const upsertResponse = (html: string, response: PreviewResponse): string =>
   writeAnswers(html, [...parseHistory(html), parseResponse(html)], response)
+
+type Dated = { response: PreviewResponse; time: number }
+
+/** A date that does not parse counts as the one before it, so its answer stays where it was. */
+const withTimes = (responses: readonly (PreviewResponse | null)[]): Dated[] =>
+  responses
+    .filter((r) => r !== null)
+    .reduce<Dated[]>((dated, response) => {
+      const time = Date.parse(response.submittedAt)
+      return [...dated, { response, time: Number.isNaN(time) ? (dated.at(-1)?.time ?? -Infinity) : time }]
+    }, [])
+
+/** Oldest first; the sort is stable, so ties keep their order. */
+const byTime = (a: Dated, b: Dated): number => (a.time === b.time ? 0 : a.time < b.time ? -1 : 1)
 
 /**
  * The editor session's merge. An outside write (the agent) wins; a response we were still sending
@@ -118,9 +209,12 @@ export const upsertResponse = (html: string, response: PreviewResponse): string 
  */
 export const mergeResponse = (base: string, outside: string, mine: string): string => {
   const pending = mine === base ? null : parseResponse(mine)
-  return pending
-    ? writeAnswers(outside, [...parseHistory(mine), ...parseHistory(outside), parseResponse(outside)], pending)
-    : outside
+  if (!pending) return outside
+  const earlier = [
+    ...withTimes(parseHistory(mine)),
+    ...withTimes([...parseHistory(outside), parseResponse(outside)])
+  ]
+  return writeAnswers(outside, earlier.sort(byTime).map((d) => d.response), pending)
 }
 
 export function parseTitle(html: string): string | null {

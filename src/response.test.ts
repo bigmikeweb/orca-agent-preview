@@ -201,3 +201,89 @@ test('C4: a response block without its end tag keeps the page, and the new answe
   assert.deepEqual(parseHistory(out), [first])
   assert.ok(out.indexOf('answer-2') < out.indexOf('{bad'))
 })
+
+const ids = ['orca-response', 'orca-response-history'] as const
+const openTag = (id: string) => `<script type="application/json" id="${id}">`
+
+/** Page parts that show one of our blocks, or </body>, without holding one. */
+const decoys = ids.flatMap((id) => [
+  `<script>const e = '<script id="${id}">'; init()</script>`,
+  `<SCRIPT>const e = '${openTag(id)}\n{}'; init()</SCRIPT >`,
+  `<script>const e = "</body>${openTag(id)}"; init()</script><script>more()</script>`,
+  `<!-- ${openTag(id)}\n{"action":"no","values":{},"submittedAt":""}</script> </body> -->`,
+  `<style>p::before{content:'<!-- ${openTag(id)}'}</style>`,
+  `<textarea>${openTag(id)}</textarea>`,
+  `<p title='${openTag(id)}<!--'>x</p>`
+])
+
+test('C2, C3: text that looks like a block in a script, comment or attribute is left alone', () => {
+  for (const decoy of decoys) {
+    const html = page.replace('<p>', () => `${decoy}<p>`) + '<!-- end -->'
+    const out = submitAll(html, first, second, third)
+    assert.ok(out.includes(decoy), decoy)
+    assert.deepEqual(parseResponse(out), third, decoy)
+    assert.deepEqual(parseHistory(out), [first, second], decoy)
+    assert.ok(out.indexOf('answer-3') > out.indexOf('old page'), decoy)
+
+    const base = submitAll(page, first, second)
+    const merged = mergeResponse(base, html, upsertResponse(base, third))
+    assert.ok(merged.includes(decoy), decoy)
+    assert.deepEqual(parseResponse(merged), third, decoy)
+    assert.deepEqual(parseHistory(merged), [first, second], decoy)
+  }
+})
+
+test('C2: blocks with other quotes, case or attributes are replaced in place', () => {
+  for (const [open, close] of [["<script id='ID'>", '</script>'], ['<SCRIPT ID="ID" data-x=">">', '</SCRIPT>'], ['<script\n id = ID\n>', '</script >']] as const) {
+    const block = (id: string, value: unknown) => `${open.replace('ID"', `${id}"`).replace(/ID(?=['\n])/, id)}${JSON.stringify(value).replace(/</g, '\\u003c')}${close}`
+    const html = page.replace('<p>', () => `${block('orca-response-history', [first])}${block('orca-response', second)}<p>`)
+    assertFile(upsertResponse(html, third), 'old page', third, [first, second])
+  }
+})
+
+test('C4: broken markup never hides a submitted answer', () => {
+  const pages = ['', '<p>no body', '<script>init()', '<body><!-- open', '<body>1 <b </body>', '<p title="open></body>', `<body>${openTag('orca-response-history')}`, `<body>${openTag('orca-response')}</body>`]
+  for (const html of pages) {
+    const out = submitAll(html, first, second, third)
+    assert.deepEqual(parseResponse(out), third, html)
+    assert.deepEqual(parseHistory(out), [first, second], html)
+    assert.ok(html.split('</body>').every((text) => out.includes(text)), html)
+  }
+})
+
+test('C4: an answer that would close an open comment stays readable', () => {
+  const closing: PreviewResponse = { ...second, values: { note: '-->' } }
+  const out = submitAll('<body><p>text</p><!-- open</body>', first, closing, third)
+  assertFile(out, '<p>text</p><!-- open', third, [first, closing])
+})
+
+test('C2: replacement patterns in values are kept as text', () => {
+  const dollars: PreviewResponse = { ...first, values: { note: "$& $1 $` $' $$", '<!--': '-->' } }
+  assertFile(submitAll(page, dollars, second), 'old page', second, [dollars])
+  assert.deepEqual(parseResponse(submitAll(page, second, dollars)), dollars)
+})
+
+test('C3: merged history is ordered by time, whichever version held the answer', () => {
+  const pending = answer(5)
+  const merge = (base: string, outside: string) => {
+    const mine = upsertResponse(base, pending)
+    const once = mergeResponse(base, outside, mine)
+    assert.equal(mergeResponse(base, once, mine), once)
+    return parseHistory(once)
+  }
+  // The outside history holds an older answer than the pending version's.
+  assert.deepEqual(merge(submitAll(page, second), submitAll(rewritten, first, second)), [first, second])
+  // The outside answer is newer than the pending history.
+  assert.deepEqual(merge(submitAll(page, first, second), submitAll(rewritten, third)), [first, second, third])
+  assert.deepEqual(merge(submitAll(page, first, third), submitAll(rewritten, second)), [first, second, third])
+})
+
+test('C3: an answer whose date does not parse stays after the one before it', () => {
+  const undated: PreviewResponse = { ...answer(2), submittedAt: 'yesterday' }
+  const base = submitAll(page, third)
+  const mine = upsertResponse(base, answer(4))
+  const merged = mergeResponse(base, submitAll(rewritten, first, undated), mine)
+  assert.deepEqual(parseHistory(merged), [first, undated, third])
+  assert.equal(mergeResponse(base, merged, mine), merged)
+  assert.deepEqual(parseHistory(mergeResponse(base, submitAll(rewritten, undated, first), mine)), [undated, first, third])
+})

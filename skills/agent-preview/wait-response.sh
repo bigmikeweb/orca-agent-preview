@@ -10,9 +10,34 @@ timeout=${2:-1800}
 [ -f "$file" ] || { echo "no such file: $file" >&2; exit 1; }
 
 extract() {
-  # The JSON between the orca-response script tags (it spans several lines).
-  # Only a real id attribute counts, not data-id.
-  awk '/(^|[ \t"])id="orca-response"/{on=1; sub(/(^|.*[ \t"])id="orca-response"[^>]*>/, "")} on{ if (sub(/<\/script>.*/, "")) { print; exit } print }' "$file"
+  # The JSON in the block the plugin writes: its exact opening tag at the end of a line, then "{" alone.
+  # Each record is the text after one "<", and the plugin escapes "<" in the JSON, so the block is
+  # one record. A copy of it in a comment, script or other text element does not count, unless
+  # broken markup leaves nothing else.
+  LC_ALL=C awk '
+    BEGIN { RS = "<"; open = "script type=\"application/json\" id=\"orca-response\">\n" }
+    NR == 1 { next }
+    { name = tolower(substr($0, 1, 20)) }
+    held != "" {
+      if (name ~ /^\/script/) {
+        if (live) { print held; done = 1; exit }
+        if (first == "") first = held
+      }
+      held = ""
+    }
+    index($0, open "{\n") == 1 { held = substr($0, length(open) + 1); live = !comment && (inside == "" || ours) }
+    comment { if (index($0, "-->")) comment = 0; next }
+    inside != "" {
+      if (name ~ ("^/" inside "[ \t\r\n/>]")) inside = ""
+      # One of our blocks that runs into another script misses its end tag.
+      if (!(ours && name ~ /^script/)) next
+    }
+    /^!--/ { comment = !index(substr($0, 2), "-->"); next }
+    match(name, /^(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)[ \t\r\n\/>]/) {
+      inside = substr(name, 1, RLENGTH - 1)
+      ours = inside == "script" && $0 ~ /^[^>]*orca-response/
+    }
+    END { if (!done && first != "") print first }' "$file"
 }
 
 before=$(extract)

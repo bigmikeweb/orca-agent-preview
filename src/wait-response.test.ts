@@ -34,9 +34,23 @@ test('C7: wait-response.sh prints only the newest answer from a file with histor
     assert.ok(resubmitted.indexOf('"orca-response"') < resubmitted.indexOf('"orca-response-history"'))
     assert.ok(merged.indexOf('"orca-response-history"') < merged.indexOf('"orca-response"'))
 
-    // An agent's own script with a data-id is not the answer.
-    const own = '<script data-id="orca-response">init()</script>\n'
-    const cases = [[before, resubmitted], [before, merged], [own + before, own + resubmitted]] as const
+    // Page parts that only look like the answer.
+    const open = '<script type="application/json" id="orca-response">'
+    const own = [
+      '<script data-id="orca-response">init()</script>\n',
+      `<script title=' id="orca-response"'>init()</script>\n`,
+      `<!-- ${open}\n{\n "action": "old"\n}\n</script> -->\n`,
+      `<SCRIPT>const e = \`${open}\n{\n}\`</SCRIPT>\n`,
+      '<script>const e = "<!--"</script>\n',
+      '<style>p::before{content:"<!--"}</style>\n',
+      '<script type="application/json" id="orca-response-history">[{bad\n'
+    ]
+    const end = '<!-- end -->\n'
+    const cases = [
+      [before, resubmitted],
+      [before, merged],
+      ...own.map((part) => [part + before + end, upsertResponse(part + before + end, third)] as const)
+    ] as const
 
     const file = join(root, 'a.agent.html')
     const next = join(root, 'next.html')
