@@ -15,12 +15,38 @@ export type PreviewResponse = {
 
 type BlockId = 'orca-response' | 'orca-response-history'
 
-/** A body never runs into another <script>, so a block missing its end tag cannot swallow the next. */
-const blockPattern = (id: BlockId): RegExp =>
-  new RegExp(`<script\\b[^>]*\\bid\\s*=\\s*["']${id}["'][^>]*>((?:(?!<script\\b)[\\s\\S])*?)</script>`, 'i')
+/** Opening tags with a real `id` attribute: not `data-id`, nor text inside another attribute. */
+const openTag = (id: BlockId): RegExp =>
+  new RegExp(`<script(?=\\s)(?:"[^"]*"|'[^']*'|[^>"'])*?(?<=[\\s"'])id\\s*=\\s*["']${id}["'](?:"[^"]*"|'[^']*'|[^>"'])*>`, 'gi')
 
-const RESPONSE = blockPattern('orca-response')
-const HISTORY = blockPattern('orca-response-history')
+/** `value` is the block's JSON, undefined when damaged. */
+type Block = { start: number; end: number; value: unknown }
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The first block with this id, or null. Invalid JSON that runs into another <script> is a block
+ * missing its end tag: it is skipped, since replacing it would delete the page text it runs over.
+ */
+const findBlock = (html: string, id: BlockId): Block | null => {
+  for (const open of html.matchAll(openTag(id))) {
+    const bodyStart = open.index + open[0].length
+    const close = /<\/script>/i.exec(html.slice(bodyStart))
+    if (!close) return null
+    const body = html.slice(bodyStart, bodyStart + close.index)
+    const value = parseJson(body)
+    if (value !== undefined || !/<script\b/i.test(body)) {
+      return { start: open.index, end: bodyStart + close.index + close[0].length, value }
+    }
+  }
+  return null
+}
 
 const isFieldValue = (v: unknown): v is FieldValue =>
   typeof v === 'string' || (Array.isArray(v) && v.every((x) => typeof x === 'string'))
@@ -34,22 +60,11 @@ const toResponse = (r: unknown): PreviewResponse | null => {
   return { action, submittedAt, values: Object.fromEntries(entries) as Record<string, FieldValue> }
 }
 
-/** The JSON in a block; undefined when the block is missing or damaged. */
-const readBlock = (html: string, pattern: RegExp): unknown => {
-  const body = pattern.exec(html)?.[1]
-  if (body === undefined) return undefined
-  try {
-    return JSON.parse(body)
-  } catch {
-    return undefined
-  }
-}
-
-export const parseResponse = (html: string): PreviewResponse | null => toResponse(readBlock(html, RESPONSE))
+export const parseResponse = (html: string): PreviewResponse | null => toResponse(findBlock(html, 'orca-response')?.value)
 
 /** The replaced answers, oldest first. Empty when the block is missing or damaged; skips bad entries. */
 export function parseHistory(html: string): PreviewResponse[] {
-  const list = readBlock(html, HISTORY)
+  const list = findBlock(html, 'orca-response-history')?.value
   return Array.isArray(list) ? list.map(toResponse).filter((r) => r !== null) : []
 }
 
@@ -61,10 +76,16 @@ const scriptSafeJson = (value: unknown): string =>
 const answerKey = ({ action, submittedAt, values }: PreviewResponse): string =>
   JSON.stringify([action, submittedAt, Object.keys(values).sort().map((k) => [k, values[k]])])
 
-/** Replaces a block, or adds it before </body> (or at the end). */
-const upsertBlock = (html: string, id: BlockId, pattern: RegExp, value: unknown): string => {
+/**
+ * Replaces a block, or adds it before </body> (or at the end). One whose end tag is missing stays,
+ * and the new block goes before it, so that readers find the new one first.
+ */
+const upsertBlock = (html: string, id: BlockId, value: unknown): string => {
   const block = `<script type="application/json" id="${id}">\n${scriptSafeJson(value)}\n</script>`
-  if (pattern.test(html)) return html.replace(pattern, () => block)
+  const old = findBlock(html, id)
+  if (old) return `${html.slice(0, old.start)}${block}${html.slice(old.end)}`
+  const unclosed = html.search(openTag(id))
+  if (unclosed !== -1) return `${html.slice(0, unclosed)}${block}\n${html.slice(unclosed)}`
   const close = html.search(/<\/body\s*>/i)
   return close === -1
     ? `${html.replace(/\s*$/, '')}\n${block}\n`
@@ -81,10 +102,10 @@ const writeAnswers = (
   byKey.delete(answerKey(response))
   const history = [...byKey.values()]
   const withHistory =
-    history.length > 0 || HISTORY.test(html)
-      ? upsertBlock(html, 'orca-response-history', HISTORY, history)
+    history.length > 0 || findBlock(html, 'orca-response-history')
+      ? upsertBlock(html, 'orca-response-history', history)
       : html
-  return upsertBlock(withHistory, 'orca-response', RESPONSE, response)
+  return upsertBlock(withHistory, 'orca-response', response)
 }
 
 /** Makes `response` the file's answer and moves the one it replaces to the end of the history. */

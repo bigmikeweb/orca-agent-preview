@@ -160,3 +160,44 @@ test('C4: one bad entry does not lose the valid ones', () => {
   const html = `${page}<script id="orca-response-history">${JSON.stringify([first, { action: 1 }, null]).replace(/</g, '\\u003c')}</script>`
   assert.deepEqual(parseHistory(html), [first])
 })
+
+/** A block an agent wrote by hand, with `<script>` left unescaped in its JSON. */
+const rawBlock = (id: string, value: unknown) =>
+  `<script type="application/json" id="${id}">${JSON.stringify(value)}</script>`
+const raw = (n: number): PreviewResponse => ({ ...answer(n), values: { note: `<script>${n}` } })
+
+test('C2: a valid response block holding a raw <script> is read, replaced in place and kept', () => {
+  const html = page.replace('<p>', `${rawBlock('orca-response', raw(1))}<p>`)
+  assert.deepEqual(parseResponse(html), raw(1))
+  const out = upsertResponse(html, second)
+  assertFile(out, 'old page', second, [raw(1)])
+  assert.ok(out.indexOf('id="orca-response"') < out.indexOf('old page'), 'replaced in place')
+  assertFile(mergeResponse(html, rewritten, out), 'new page', second, [raw(1)])
+})
+
+test('C2: a valid history block holding a raw <script> is read and extended', () => {
+  const html = submitAll(page, second).replace('<p>', `${rawBlock('orca-response-history', [raw(1)])}<p>`)
+  assert.deepEqual(parseHistory(html), [raw(1)])
+  assertFile(upsertResponse(html, third), 'old page', third, [raw(1), second])
+})
+
+test("C2: only a real id attribute marks a block, so the agent's own scripts survive", () => {
+  for (const id of ['orca-response', 'orca-response-history']) {
+    for (const tag of [`<script data-id="${id}">init()</script>`, `<script title=' id="${id}"'>init()</script>`]) {
+      const out = submitAll(page.replace('<p>', `${tag}<p>`), first, second, third)
+      assert.ok(out.includes(tag), tag)
+      assert.deepEqual(parseResponse(out), third)
+      assert.deepEqual(parseHistory(out), [first, second])
+    }
+  }
+})
+
+test('C4: a response block without its end tag keeps the page, and the new answer comes first', () => {
+  const html = page.replace('<p>', '<script type="application/json" id="orca-response">{bad<p>')
+    .replace('</body>', '<script>init()</script></body>')
+  const out = submitAll(html, first, second)
+  assert.ok(out.includes('{bad<p>old page</p><script>init()</script>'))
+  assert.deepEqual(parseResponse(out), second)
+  assert.deepEqual(parseHistory(out), [first])
+  assert.ok(out.indexOf('answer-2') < out.indexOf('{bad'))
+})

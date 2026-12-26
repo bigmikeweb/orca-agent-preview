@@ -34,6 +34,10 @@ test('C7: wait-response.sh prints only the newest answer from a file with histor
     assert.ok(resubmitted.indexOf('"orca-response"') < resubmitted.indexOf('"orca-response-history"'))
     assert.ok(merged.indexOf('"orca-response-history"') < merged.indexOf('"orca-response"'))
 
+    // An agent's own script with a data-id is not the answer.
+    const own = '<script data-id="orca-response">init()</script>\n'
+    const cases = [[before, resubmitted], [before, merged], [own + before, own + resubmitted]] as const
+
     const file = join(root, 'a.agent.html')
     const next = join(root, 'next.html')
     const bin = join(root, 'bin')
@@ -41,7 +45,7 @@ test('C7: wait-response.sh prints only the newest answer from a file with histor
     await mkdir(bin, { recursive: true })
     await writeFile(join(bin, 'sleep'), `#!/bin/sh\ncp '${next}' '${file}'\n`, { mode: 0o755 })
 
-    for (const after of [resubmitted, merged]) {
+    for (const [before, after] of cases) {
       assert.deepEqual(parseHistory(after), [first, second])
       await writeFile(file, before)
       await writeFile(next, after)

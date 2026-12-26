@@ -11,7 +11,8 @@ timeout=${2:-1800}
 
 extract() {
   # The JSON between the orca-response script tags (it spans several lines).
-  awk '/id="orca-response"/{on=1; sub(/.*id="orca-response"[^>]*>/, "")} on{ if (sub(/<\/script>.*/, "")) { print; exit } print }' "$file"
+  # Only a real id attribute counts, not data-id.
+  awk '/(^|[ \t"])id="orca-response"/{on=1; sub(/(^|.*[ \t"])id="orca-response"[^>]*>/, "")} on{ if (sub(/<\/script>.*/, "")) { print; exit } print }' "$file"
 }
 
 before=$(extract)
