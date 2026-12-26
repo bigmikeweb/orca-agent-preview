@@ -50,7 +50,7 @@ the `action`.
 
 From your own script you can also call `orcaPreview.submit('<action>', { key: 'value' })`.
 
-On submit, the plugin writes this block into the file (it replaces any earlier block):
+On submit, the plugin writes this block into the file. It always holds only the newest answer:
 
 ```html
 <script type="application/json" id="orca-response">
@@ -59,7 +59,18 @@ On submit, the plugin writes this block into the file (it replaces any earlier b
 ```
 
 A field with several checked values becomes an array. The form then locks. The user can press
-Edit and submit again, which replaces the block.
+Edit and submit again. The new answer then takes the block, and the answer it replaced moves to
+the end of a second block, a JSON array with the oldest answer first:
+
+```html
+<script type="application/json" id="orca-response-history">
+[{"action":"reject","values":{"env":"prod","notes":""},"submittedAt":"2026-12-14T22:31:00.000Z"}]
+</script>
+```
+
+Read `orca-response` for the answer to act on. The history block is there only after a resubmit.
+Rewriting the file drops the history unless you copy the `orca-response-history` block into the
+new version unchanged.
 
 ## Wait for the answer
 
@@ -72,5 +83,7 @@ Right after you open the file, block on the response:
 It prints the response JSON and exits 0, or exits 2 on timeout. Tell the user in the terminal
 that a form is waiting in the preview tab. Do not wait silently.
 
-To ask a follow-up, write a new file, or rewrite the same file without the response block.
+To ask a follow-up, write a new file, or rewrite the same file without the `orca-response` block.
+That answer is then gone from the file; copy the `orca-response-history` block over to keep the
+earlier ones.
 Rewriting the file reloads the open tab.
